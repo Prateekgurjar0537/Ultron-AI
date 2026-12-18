@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Validate, test and build ULTRON 1.12.0
+    name: Validate, test and build ULTRON 1.12.1
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     env:
@@ -66,6 +66,14 @@ jobs:
           [[ -f "$PROJECT_DIR/build.gradle.kts" || -f "$PROJECT_DIR/build.gradle" ]]
           echo "ULTRON_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Extracted project root: $PROJECT_DIR"
+
+      - name: Apply idempotent ULTRON 1.12.1 CI regression fixes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/.github/scripts/apply_ci_regression_fixes.py" "$ULTRON_PROJECT_DIR"
+          grep -Fq 'versionName = "1.12.1"' "$ULTRON_PROJECT_DIR/app/build.gradle.kts"
+          grep -Fq 'submit(?!\\s+(?:search|query|filter)\\b)' "$ULTRON_PROJECT_DIR/app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt"
 
       - name: Install Android SDK, NDK and CMake packages
         shell: bash
@@ -201,7 +209,7 @@ jobs:
           grep -Fq 'type in setOf("call", "tap", "double_tap", "long_press_text")' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
           grep -Fq 'coordinateAndAmbiguousGesturesRequireExplicitApproval' app/src/test/java/com/ultron/assistant/UltronActionSimulationTest.kt
           grep -Fq 'ambiguousCommitmentButtonsRequireApproval' app/src/test/java/com/ultron/assistant/UltronActionSimulationTest.kt
-          grep -Fq 'continue|confirm|submit|proceed' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
+          grep -Fq 'submit(?!\\s+(?:search|query|filter)\\b)' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
           ! grep -R -Fq 'fallbackToDestructiveMigration' app/src/main/java/com/ultron/assistant
           grep -Fq 'unbenchmarked' app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
           echo 'Verified integrated skill execution, claim-evidence guidance, RSS/Atom monitoring, source diversity triage, five-case model benchmark, quality-aware routing and task-scoped agents.'
@@ -250,6 +258,29 @@ jobs:
           cd "$OUTPUT_DIR"
           sha256sum "ULTRON-${ULTRON_APP_VERSION}-debug.apk" | tee "ULTRON-${ULTRON_APP_VERSION}-debug.apk.sha256"
           ls -lh
+
+      - name: Package patched ULTRON source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_OUT="$RUNNER_TEMP/ultron-source-output"
+          mkdir -p "$SOURCE_OUT"
+          cd "$ULTRON_PROJECT_DIR"
+          zip -qr "$SOURCE_OUT/ULTRON-${ULTRON_APP_VERSION}-SOURCE.zip" . \
+            -x '*/build/*' '.gradle/*' '*/.gradle/*' '.git/*' '*/.git/*'
+          cd "$SOURCE_OUT"
+          sha256sum "ULTRON-${ULTRON_APP_VERSION}-SOURCE.zip" | tee "ULTRON-${ULTRON_APP_VERSION}-SOURCE.zip.sha256"
+
+      - name: Upload patched ULTRON source archive
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ULTRON-${{ env.ULTRON_APP_VERSION }}-source
+          path: |
+            ${{ runner.temp }}/ultron-source-output/ULTRON-${{ env.ULTRON_APP_VERSION }}-SOURCE.zip
+            ${{ runner.temp }}/ultron-source-output/ULTRON-${{ env.ULTRON_APP_VERSION }}-SOURCE.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Collect unit-test reports
         if: always()
