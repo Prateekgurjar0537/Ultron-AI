@@ -1,76 +1,284 @@
-name: Build ULTRON APK
+name: Build ULTRON Android APK
+
 on:
-  workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ultron-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Validate, test and build ULTRON 1.11.0
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 100
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # Do not enable setup-java's Gradle cache here: the Gradle project is
+      # inside the ZIP and is not present when this action runs.
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
-      - name: Locate Android SDK manager
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Locate, validate and extract the single ULTRON source ZIP
         shell: bash
         run: |
           set -euo pipefail
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -n "$SDKMANAGER"
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-      - name: Accept licenses and install Android dependencies
+          mapfile -t SOURCE_ZIPS < <(find . -maxdepth 1 -type f -iname 'ULTRON*.zip' -print | sort)
+          if [[ "${#SOURCE_ZIPS[@]}" -ne 1 ]]; then
+            echo "Expected exactly one ULTRON*.zip in repository root; found ${#SOURCE_ZIPS[@]}"
+            printf '%s\n' "${SOURCE_ZIPS[@]}"
+            exit 1
+          fi
+          SOURCE_ZIP="${SOURCE_ZIPS[0]}"
+          echo "Using $SOURCE_ZIP"
+          unzip -t "$SOURCE_ZIP"
+          EXTRACT_DIR="$RUNNER_TEMP/ultron-extracted"
+          rm -rf "$EXTRACT_DIR"
+          mkdir -p "$EXTRACT_DIR"
+          unzip -q "$SOURCE_ZIP" -d "$EXTRACT_DIR"
+
+          mapfile -t SETTINGS_FILES < <(find "$EXTRACT_DIR" -maxdepth 5 -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print)
+          if [[ "${#SETTINGS_FILES[@]}" -ne 1 ]]; then
+            echo "Expected exactly one Gradle settings file; found ${#SETTINGS_FILES[@]}"
+            find "$EXTRACT_DIR" -maxdepth 5 -type f \( -name settings.gradle.kts -o -name settings.gradle -o -name build.gradle.kts -o -name build.gradle \) -print
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "${SETTINGS_FILES[0]}")"
+          [[ -f "$PROJECT_DIR/app/build.gradle.kts" || -f "$PROJECT_DIR/app/build.gradle" ]]
+          [[ -f "$PROJECT_DIR/build.gradle.kts" || -f "$PROJECT_DIR/build.gradle" ]]
+          echo "ULTRON_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Extracted project root: $PROJECT_DIR"
+
+      - name: Install Android SDK, NDK and CMake packages
         shell: bash
         run: |
           set -euo pipefail
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "platform-tools" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
-      - uses: gradle/actions/setup-gradle@v4
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            'platforms;android-35' \
+            'build-tools;35.0.0' \
+            'platform-tools' \
+            'ndk;27.2.12479018' \
+            'cmake;3.22.1'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
-      - name: Extract ULTRON source ZIP
-        run: |
-          set -euo pipefail
-          unzip -q ULTRON-1.4.0-FINAL-SOURCE.zip
-          test -f ultron_final_work/app/build.gradle.kts
-          test -f ultron_final_work/settings.gradle.kts
-      - name: Run unit tests (retry transient repository failures)
-        working-directory: ultron_final_work
+          gradle-version: '8.9'
+
+      - name: Verify project configuration and detect internal app version
         shell: bash
         run: |
           set -euo pipefail
+          cd "$ULTRON_PROJECT_DIR"
+          APP_GRADLE="app/build.gradle.kts"
+          ROOT_GRADLE="build.gradle.kts"
+          [[ -f "$APP_GRADLE" && -f "$ROOT_GRADLE" ]]
+          APP_VERSION="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$APP_GRADLE" | head -n 1)"
+          APP_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$APP_GRADLE" | head -n 1)"
+          [[ -n "$APP_VERSION" && -n "$APP_CODE" ]]
+          [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          grep -Fq 'compileSdk = 35' "$APP_GRADLE"
+          grep -Fq 'ndkVersion = "27.2.12479018"' "$APP_GRADLE"
+          grep -Fq 'version "8.7.3"' "$ROOT_GRADLE"
+          grep -Fq 'version "2.0.21"' "$ROOT_GRADLE"
+          echo "ULTRON_APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "ULTRON_APP_CODE=$APP_CODE" >> "$GITHUB_ENV"
+          java -version
+          gradle --version
+          echo "Detected ULTRON $APP_VERSION (versionCode $APP_CODE)"
+
+      - name: Verify all built-in assistant GIF assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$ULTRON_PROJECT_DIR"
+          assets=(
+            "startup/ultron_startup.gif"
+            "dashboard/ultron_dashboard.gif"
+            "voice/ultron_voice_core.gif"
+            "indra/indra_startup.gif" "indra/indra_dashboard.gif" "indra/indra_voice_core.gif"
+            "shiv/shiv_startup.gif" "shiv/shiv_dashboard.gif" "shiv/shiv_voice_core.gif"
+            "dragon/dragon_startup.gif" "dragon/dragon_dashboard.gif" "dragon/dragon_voice_core.gif"
+            "jarvis/jarvis_startup.gif" "jarvis/jarvis_dashboard.gif" "jarvis/jarvis_voice_core.gif"
+          )
+          for asset in "${assets[@]}"; do
+            path="app/src/main/assets/gifs/$asset"
+            test -s "$path"
+            signature="$(head -c 6 "$path")"
+            if [[ "$signature" != "GIF87a" && "$signature" != "GIF89a" ]]; then
+              echo "Invalid GIF signature: $path"
+              exit 1
+            fi
+            echo "Verified $path"
+          done
+          echo "All 15 built-in assistant animation assets are present."
+          grep -Fq 'ACTION_UPDATE_WAKE_PHRASE' app/src/main/java/com/ultron/assistant/UltronWakeWordService.kt
+          grep -Fq 'resolvedWakePhrase()' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'markUnfinishedAsTimedOut' app/src/main/java/com/ultron/assistant/UltronAgentCollaborationRuntime.kt
+          grep -Fq 'credentialError' app/src/main/java/com/ultron/assistant/Inference.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronWakeWordPhraseTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronAgentCollaborationReportTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronAiRoleRoutingTest.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronMistakeIntelligence.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronMistakeIntelligenceTest.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronAllInOnePolicy.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronEvolutionStore.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronResearchIntelligence.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronAllInOnePolicyTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronEvolutionCoreTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronResearchSourcePolicyTest.kt
+          grep -Fq 'mistakePreventionContext' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
+          grep -Fq 'UltronEvolutionStore(context.applicationContext)' app/src/main/java/com/ultron/assistant/UltronIntelligenceStore.kt
+          grep -Fq 'evolutionStore.syncTask(next)' app/src/main/java/com/ultron/assistant/UltronIntelligenceStore.kt
+          grep -Fq 'UltronResearchScheduler.enable' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'InetAddress.getAllByName' app/src/main/java/com/ultron/assistant/UltronResearchIntelligence.kt
+          grep -Fq 'UltronMissionLifecycle' app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
+          grep -Fq 'UltronControlledEvolution' app/src/main/java/com/ultron/assistant/UltronEvolutionStore.kt
+          grep -Fq 'distinct endpoint/model' app/src/main/java/com/ultron/assistant/UltronAllInOnePolicy.kt || grep -Fq 'distinctBy { endpointKey(it) }' app/src/main/java/com/ultron/assistant/UltronAllInOnePolicy.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronSkillRuntime.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronWebSearch.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronEvidenceVerification.kt
+          test -s app/src/main/java/com/ultron/assistant/UltronResearchFeedParser.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronEvidenceVerificationTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronResearchFeedParserTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronModelEvaluationScorerTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronSkillWorkflowPolicyTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronWebSearchPolicyTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronModelBenchmarkPolicyTest.kt
+          grep -Fq 'eachModelRoleGetsFiveRoleSpecificChecks' app/src/test/java/com/ultron/assistant/UltronModelBenchmarkPolicyTest.kt
+          grep -Fq 'unbenchmarkedProfilesRemainAvailableAfterRankedCandidates' app/src/test/java/com/ultron/assistant/UltronModelEvaluationScorerTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronDynamicAgentFactoryTest.kt
+          grep -Fq 'UltronSkillDraftGenerator(context)' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'UltronSkillRuntime(context).run' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'UltronModelBenchmarkRunner(context).run' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'UltronWebSearchClient(context).search' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'recordResearchEvidenceBatch(evidence)' app/src/main/java/com/ultron/assistant/UltronResearchIntelligence.kt
+          grep -Fq 'UltronResearchFeedParser.parse' app/src/main/java/com/ultron/assistant/UltronResearchIntelligence.kt
+          grep -Fq 'UltronEvidenceVerification.assess' app/src/main/java/com/ultron/assistant/UltronWebSearch.kt
+          grep -Fq 'UltronEvidenceVerification.assess' app/src/main/java/com/ultron/assistant/UltronResearchIntelligence.kt
+          grep -Fq 'MIN_ROUTING_SAMPLES = 5' app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
+          grep -Fq 'profileForRole(configuredProfiles, "coding", evaluationHistory)' app/src/main/java/com/ultron/assistant/UltronAgentCollaborationRuntime.kt
+          grep -Fq 'UltronDynamicAgentFactory.proposeForRequest' app/src/main/java/com/ultron/assistant/UltronMultiAgentCoordinator.kt
+          grep -Fq 'activeSkillDefinition(skillId)' app/src/main/java/com/ultron/assistant/UltronSkillRuntime.kt
+          grep -Fq 'requestMissionControl("pause")' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'requestMissionControl("resume")' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'requestActiveTaskControl("cancel")' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronMissionCommandParserTest.kt
+          test -s app/src/test/java/com/ultron/assistant/InstaBoxLifecyclePolicyTest.kt
+          grep -Fq 'fun startMachine(apiKey: String, machineId: String)' app/src/main/java/com/ultron/assistant/InstaBoxApi.kt
+          grep -Fq 'Idempotency-Key' app/src/main/java/com/ultron/assistant/InstaBoxApi.kt
+          grep -Fq 'InstaBoxConnectionStore.MAX_KEYS' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'VERIFY ALL ENTERED API KEYS' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'START / RESUME SELECTED MACHINE' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'code_expression' app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          grep -Fq 'fact_extraction' app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          grep -Fq 'casesForRole(profile.role)' app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          grep -Fq 'VISION_TEST_IMAGE' app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          grep -Fq 'requiresConfirmation(type, input.label)' app/src/main/java/com/ultron/assistant/UltronActionSimulation.kt
+          grep -Fq 'type in setOf("call", "tap", "double_tap", "long_press_text")' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
+          grep -Fq 'coordinateAndAmbiguousGesturesRequireExplicitApproval' app/src/test/java/com/ultron/assistant/UltronActionSimulationTest.kt
+          grep -Fq 'ambiguousCommitmentButtonsRequireApproval' app/src/test/java/com/ultron/assistant/UltronActionSimulationTest.kt
+          grep -Fq 'continue|confirm|submit|proceed' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
+          ! grep -R -Fq 'fallbackToDestructiveMigration' app/src/main/java/com/ultron/assistant
+          grep -Fq 'unbenchmarked' app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
+          echo 'Verified integrated skill execution, claim-evidence guidance, RSS/Atom monitoring, source diversity triage, five-case model benchmark, quality-aware routing and task-scoped agents.'
+          echo "Wake phrase, agent timeout, mistake learning, All-in-One, mission/evolution and opt-in research sources are present."
+
+      - name: Compile Kotlin application sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$ULTRON_PROJECT_DIR"
+          gradle --no-daemon --stacktrace --max-workers=2 :app:compileDebugKotlin
+
+      - name: Run JVM unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$ULTRON_PROJECT_DIR"
           for attempt in 1 2 3; do
             if gradle --no-daemon --stacktrace --max-workers=2 :app:testDebugUnitTest; then exit 0; fi
-            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 30)); fi
+            if [[ "$attempt" -lt 3 ]]; then echo "Gradle test attempt $attempt failed; retrying after a short delay."; sleep $((attempt * 25)); fi
           done
           exit 1
-      - name: Build ULTRON debug APK (retry transient repository failures)
-        working-directory: ultron_final_work
+
+      - name: Build ULTRON debug APK
         shell: bash
         run: |
           set -euo pipefail
+          cd "$ULTRON_PROJECT_DIR"
           for attempt in 1 2 3; do
             if gradle --no-daemon --stacktrace --max-workers=2 :app:assembleDebug; then exit 0; fi
-            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 30)); fi
+            if [[ "$attempt" -lt 3 ]]; then echo "APK build attempt $attempt failed; retrying after a short delay."; sleep $((attempt * 25)); fi
           done
           exit 1
-      - name: Upload APK
+
+      - name: Verify APK and generate SHA-256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$ULTRON_PROJECT_DIR"
+          APK='app/build/outputs/apk/debug/app-debug.apk'
+          test -s "$APK"
+          OUTPUT_DIR="$RUNNER_TEMP/ultron-build-output"
+          rm -rf "$OUTPUT_DIR"
+          mkdir -p "$OUTPUT_DIR"
+          cp "$APK" "$OUTPUT_DIR/ULTRON-${ULTRON_APP_VERSION}-debug.apk"
+          cd "$OUTPUT_DIR"
+          sha256sum "ULTRON-${ULTRON_APP_VERSION}-debug.apk" | tee "ULTRON-${ULTRON_APP_VERSION}-debug.apk.sha256"
+          ls -lh
+
+      - name: Collect unit-test reports
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/ultron-test-reports"
+          mkdir -p "$OUT"
+          SRC="${ULTRON_PROJECT_DIR:-}/app/build/reports/tests/testDebugUnitTest"
+          if [[ -n "${ULTRON_PROJECT_DIR:-}" && -d "$SRC" ]]; then
+            cp -a "$SRC/." "$OUT/"
+          else
+            echo 'No Gradle test report was generated.'
+          fi
+
+      - name: Upload unit-test reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ULTRON-APK
-          path: ultron_final_work/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          name: ULTRON-${{ env.ULTRON_APP_VERSION || 'unknown' }}-unit-test-reports
+          path: ${{ runner.temp }}/ultron-test-reports/
+          if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload ULTRON debug APK and checksum
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ULTRON-${{ env.ULTRON_APP_VERSION }}-debug-apk
+          path: |
+            ${{ runner.temp }}/ultron-build-output/ULTRON-${{ env.ULTRON_APP_VERSION }}-debug.apk
+            ${{ runner.temp }}/ultron-build-output/ULTRON-${{ env.ULTRON_APP_VERSION }}-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
