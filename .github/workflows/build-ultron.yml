@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Validate, test and build ULTRON 1.11.0
+    name: Validate, test and build ULTRON 1.12.0
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     env:
@@ -138,6 +138,8 @@ jobs:
           test -s app/src/test/java/com/ultron/assistant/UltronWakeWordPhraseTest.kt
           test -s app/src/test/java/com/ultron/assistant/UltronAgentCollaborationReportTest.kt
           test -s app/src/test/java/com/ultron/assistant/UltronAiRoleRoutingTest.kt
+          grep -Fq 'java.net.URI(it.baseUrl.trim())' app/src/main/java/com/ultron/assistant/Inference.kt
+          grep -Fq 'profileRoutingRejectsMalformedOrUnsafeEndpoints' app/src/test/java/com/ultron/assistant/UltronAiRoleRoutingTest.kt
           test -s app/src/main/java/com/ultron/assistant/UltronMistakeIntelligence.kt
           test -s app/src/test/java/com/ultron/assistant/UltronMistakeIntelligenceTest.kt
           test -s app/src/main/java/com/ultron/assistant/UltronAllInOnePolicy.kt
