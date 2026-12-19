@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Validate, test and build ULTRON 1.12.1
+    name: Validate, test and build ULTRON 1.13.0
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     env:
@@ -67,13 +67,29 @@ jobs:
           echo "ULTRON_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Extracted project root: $PROJECT_DIR"
 
-      - name: Apply idempotent ULTRON 1.12.1 CI regression fixes
+      - name: Verify ULTRON 1.13.0 requested upgrades are present
         shell: bash
         run: |
           set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/.github/scripts/apply_ci_regression_fixes.py" "$ULTRON_PROJECT_DIR"
-          grep -Fq 'versionName = "1.12.1"' "$ULTRON_PROJECT_DIR/app/build.gradle.kts"
-          grep -Fq 'submit(?!\\s+(?:search|query|filter)\\b)' "$ULTRON_PROJECT_DIR/app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt"
+          cd "$ULTRON_PROJECT_DIR"
+          grep -Fq 'versionCode = 49' app/build.gradle.kts
+          grep -Fq 'versionName = "1.13.0"' app/build.gradle.kts
+          grep -Fq 'START ALL MACHINES' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'DIAGNOSE ALL RUNNING MACHINES' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'completeProfileForBenchmark' app/src/main/java/com/ultron/assistant/Inference.kt
+          grep -Fq 'repository.completeProfileForBenchmark' app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          grep -Fq 'eligibleProfiles' app/src/main/java/com/ultron/assistant/UltronModelBenchmark.kt
+          grep -Fq 'AUTOMATIC WEB RESEARCH · SEARCH PROVIDER' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'val webEvidence = if (researchIntent)' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'COMMAND DECK' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'connectionStatus: String' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'Text("VOICE"' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          ! grep -Fq 'speechLauncher.launch' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          ! grep -Fq 'SYSTEM READY' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronModelBenchmarkPolicyTest.kt
+          test -s app/src/test/java/com/ultron/assistant/InstaBoxLifecyclePolicyTest.kt
+          test -s app/src/test/java/com/ultron/assistant/UltronWebSearchPolicyTest.kt
+          echo 'Verified ULTRON 1.13.0 bulk InstaBox controls, direct online benchmarks, automatic web research, themed dashboard and Voice navigation.'
 
       - name: Install Android SDK, NDK and CMake packages
         shell: bash
@@ -160,7 +176,7 @@ jobs:
           grep -Fq 'mistakePreventionContext' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
           grep -Fq 'UltronEvolutionStore(context.applicationContext)' app/src/main/java/com/ultron/assistant/UltronIntelligenceStore.kt
           grep -Fq 'evolutionStore.syncTask(next)' app/src/main/java/com/ultron/assistant/UltronIntelligenceStore.kt
-          grep -Fq 'UltronResearchScheduler.enable' app/src/main/java/com/ultron/assistant/MainActivity.kt
+          grep -Fq 'UltronResearchScheduler.disable' app/src/main/java/com/ultron/assistant/MainActivity.kt
           grep -Fq 'InetAddress.getAllByName' app/src/main/java/com/ultron/assistant/UltronResearchIntelligence.kt
           grep -Fq 'UltronMissionLifecycle' app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
           grep -Fq 'UltronControlledEvolution' app/src/main/java/com/ultron/assistant/UltronEvolutionStore.kt
@@ -212,8 +228,8 @@ jobs:
           grep -Fq 'submit(?!\\s+(?:search|query|filter)\\b)' app/src/main/java/com/ultron/assistant/UltronAgentEngine.kt
           ! grep -R -Fq 'fallbackToDestructiveMigration' app/src/main/java/com/ultron/assistant
           grep -Fq 'unbenchmarked' app/src/main/java/com/ultron/assistant/UltronEvolutionCore.kt
-          echo 'Verified integrated skill execution, claim-evidence guidance, RSS/Atom monitoring, source diversity triage, five-case model benchmark, quality-aware routing and task-scoped agents.'
-          echo "Wake phrase, agent timeout, mistake learning, All-in-One, mission/evolution and opt-in research sources are present."
+          echo 'Verified integrated skill execution, claim-evidence guidance, RSS/Atom monitoring, source diversity triage, five-check model benchmark, quality-aware routing and task-scoped agents.'
+          echo "Wake phrase, agent timeout, mistake learning, All-in-One, mission/evolution and on-demand web research are present."
 
       - name: Compile Kotlin application sources
         shell: bash
@@ -259,7 +275,7 @@ jobs:
           sha256sum "ULTRON-${ULTRON_APP_VERSION}-debug.apk" | tee "ULTRON-${ULTRON_APP_VERSION}-debug.apk.sha256"
           ls -lh
 
-      - name: Package patched ULTRON source archive
+      - name: Package ULTRON source archive
         shell: bash
         run: |
           set -euo pipefail
@@ -271,7 +287,7 @@ jobs:
           cd "$SOURCE_OUT"
           sha256sum "ULTRON-${ULTRON_APP_VERSION}-SOURCE.zip" | tee "ULTRON-${ULTRON_APP_VERSION}-SOURCE.zip.sha256"
 
-      - name: Upload patched ULTRON source archive
+      - name: Upload ULTRON source archive
         if: success()
         uses: actions/upload-artifact@v4
         with:
